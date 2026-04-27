@@ -13,6 +13,7 @@
     "db:push": "bunx prisma db push",
     "db:studio": "bunx prisma studio",
     "db:seed": "bunx prisma db seed",
+    "build": "bun build src/index.ts --outdir dist --target bun",
     "start:prod": "bun build --compile --minify-whitespace --minify-syntax --target bun --outfile server src/server.ts && ./server",
     "start:remove": "rm -rf ./server"
   },
