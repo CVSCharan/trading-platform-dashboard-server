@@ -4,12 +4,14 @@ import { EquityService } from '../services/equity.service';
 import { HeatmapService } from '../services/heatmap.service';
 import { BehaviorService } from '../services/behavior.service';
 import { RiskService } from '../services/risk.service';
+import { InsightsService } from '../services/insights.service';
 
 const analyticsService = new AnalyticsService();
 const equityService = new EquityService();
 const heatmapService = new HeatmapService();
 const behaviorService = new BehaviorService();
 const riskService = new RiskService();
+const insightsService = new InsightsService();
 
 const standardFilters = t.Object({
   accountId: t.Optional(t.String()),
@@ -23,6 +25,24 @@ export const analyticsRoutes = new Elysia({ prefix: '/api/analytics' })
   }, {
     query: standardFilters,
     detail: { tags: ['Analytics'], summary: 'Get core KPI metrics' }
+  })
+  .get('/insights', async ({ query }) => {
+    return { success: true, data: await insightsService.getTraderInsights(query as any) };
+  }, {
+    query: standardFilters,
+    detail: { tags: ['Analytics'], summary: 'Get behavioral insights and attribution' }
+  })
+  .get('/regimes', async ({ query }) => {
+    return { success: true, data: await analyticsService.getRegimeStats(query as any) };
+  }, {
+    query: standardFilters,
+    detail: { tags: ['Analytics'], summary: 'Get performance by market regime' }
+  })
+  .get('/instruments', async ({ query }) => {
+    return { success: true, data: await analyticsService.getInstrumentPerformance(query as any) };
+  }, {
+    query: standardFilters,
+    detail: { tags: ['Analytics'], summary: 'Get performance by instrument symbol' }
   })
   .get('/equity-curve', async ({ query }) => {
     const granularity = (query as any).granularity || 'day';

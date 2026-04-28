@@ -11,6 +11,10 @@ export const accountRoutes = new Elysia({ prefix: '/api/accounts' })
         currency: true,
         balance: true,
         equity: true,
+        usedMargin: true,
+        freeMargin: true,
+        marginLevel: true,
+        leverage: true,
         status: true,
         type: true
       }

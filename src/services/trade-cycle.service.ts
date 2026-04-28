@@ -13,7 +13,6 @@ export class TradeCycleService {
 
     const offset = (page - 1) * pageSize;
 
-    // We build the WHERE clause for RankedDeals
     const dealConditions: Prisma.Sql[] = [];
     if (accountId) dealConditions.push(Prisma.sql`d."accountId" = ${accountId}`);
     if (symbol) dealConditions.push(Prisma.sql`d.symbol = ${symbol}`);
@@ -24,7 +23,6 @@ export class TradeCycleService {
       ? Prisma.sql`WHERE ${Prisma.join(dealConditions, ' AND ')}` 
       : Prisma.empty;
 
-    // CTE Definition for Pairing Strategy
     const rawSql = Prisma.sql`
       WITH RankedDeals AS (
         SELECT
@@ -84,24 +82,30 @@ export class TradeCycleService {
             WHEN EXTRACT(EPOCH FROM (time_exit - time_entry)) < 604800 THEN 'Swing'
             ELSE 'Position'
           END as trade_style,
-          -- Latest Equity Snapshot Subquery
           (SELECT equity FROM "AccountMetricSnapshot" s 
            WHERE s."accountId" = p."accountId" AND s."capturedAt" <= p.time_entry 
-           ORDER BY s."capturedAt" DESC LIMIT 1) as equity_at_entry
+           ORDER BY s."capturedAt" DESC LIMIT 1) as equity_at_entry,
+          
+          -- SIMPLE REGIME CALC: Look at 24h trend before entry
+          (SELECT 
+            CASE 
+              WHEN price_entry > ph.close THEN 'Bull' 
+              WHEN price_entry < ph.close THEN 'Bear' 
+              ELSE 'Neutral' 
+            END
+           FROM "PriceHistory" ph 
+           WHERE ph."instrumentId" = p."instrumentId" 
+             AND ph."ohlcDate" < p.time_entry 
+           ORDER BY ph."ohlcDate" DESC LIMIT 1) as computed_regime
         FROM Paired p
       ),
       Behavior As (
         SELECT 
           m.*,
           CASE WHEN volume_exit != volume_entry THEN true ELSE false END as is_partial_close,
-           -- Risk Pct = (volume * contractSize ) / equity * 100
           CASE WHEN equity_at_entry > 0 THEN ((volume_entry * contract_size) / equity_at_entry * 100) ELSE 0 END as risk_pct,
-          -- isHoldingLoser
           CASE WHEN duration_seconds > 86400 AND is_win = false THEN true ELSE false END as is_holding_loser,
-          -- isCuttingWinner
           CASE WHEN duration_seconds < 300 AND is_win = true THEN true ELSE false END as is_cutting_winner,
-          
-          -- isRevengeTrade: prior losing trade closed within 15 mins before this entry
           EXISTS(
             SELECT 1 FROM Metrics prior 
             WHERE prior."accountId" = m."accountId" 
@@ -118,7 +122,6 @@ export class TradeCycleService {
 
     const cyclesRaw = await prisma.$queryRaw<any[]>(rawSql);
 
-    // Get exact count with a separate simpler query. For CTE, we can wrap the count around
     const countSql = Prisma.sql`
       WITH RankedDeals AS (
         SELECT d."accountId", d."instrumentId", d.entry, d."createdAt",
@@ -135,36 +138,49 @@ export class TradeCycleService {
     const countResult = await prisma.$queryRaw<any[]>(countSql);
     const total = Number(countResult[0].exact_count);
 
-    const cycles: TradeCycle[] = cyclesRaw.map((row) => ({
-      id: `${row.entry_deal_id}_${row.exit_deal_id}`,
-      accountId: row.accountId,
-      symbol: row.instrumentId, // Mapping instrument id for now
-      direction: row.entry_type === 'BUY' ? 'long' : 'short',
-      volumeEntry: row.volume_entry,
-      volumeExit: row.volume_exit,
-      priceEntry: row.price_entry,
-      priceExit: row.price_exit,
-      timeEntry: new Date(row.time_entry),
-      timeExit: new Date(row.time_exit),
-      grossProfit: row.gross_profit,
-      totalCommission: row.commission,
-      swap: row.swap,
-      netProfit: row.net_profit,
-      durationSeconds: row.duration_seconds,
-      priceDelta: row.price_delta,
-      priceDeltaPct: row.price_delta_pct,
-      isWin: row.is_win,
-      tradeStyle: row.trade_style,
-      isPartialClose: row.is_partial_close,
-      riskPct: row.risk_pct,
-      regime: 'Neutral', // Placeholder, implementing real regime takes 5-day delta check
-      isRevengeTrade: row.is_revenge_trade,
-      isOverTradeHour: false, // Could add window function later
-      isHoldingLoser: row.is_holding_loser,
-      isCuttingWinner: row.is_cutting_winner,
-      entryDealId: row.entry_deal_id,
-      exitDealId: row.exit_deal_id,
-    }));
+    const cycles: TradeCycle[] = cyclesRaw.map((row) => {
+      const entryTime = new Date(row.time_entry);
+      const hour = entryTime.getUTCHours();
+      
+      let session: 'Sydney' | 'Tokyo' | 'London' | 'NY' | 'Overnight' = 'Overnight';
+      if (hour >= 22 || hour < 7) session = 'Sydney';
+      if (hour >= 0 && hour < 9) session = 'Tokyo';
+      if (hour >= 8 && hour < 17) session = 'London';
+      if (hour >= 13 && hour < 22) session = 'NY';
+
+      return {
+        id: `${row.entry_deal_id}_${row.exit_deal_id}`,
+        accountId: row.accountId,
+        symbol: row.instrumentId,
+        direction: row.entry_type === 'BUY' ? 'long' : 'short',
+        volumeEntry: row.volume_entry,
+        volumeExit: row.volume_exit,
+        priceEntry: row.price_entry,
+        priceExit: row.price_exit,
+        timeEntry: entryTime,
+        timeExit: new Date(row.time_exit),
+        grossProfit: row.gross_profit,
+        totalCommission: row.commission,
+        swap: row.swap,
+        netProfit: row.net_profit,
+        durationSeconds: row.duration_seconds,
+        priceDelta: row.price_delta,
+        priceDeltaPct: row.price_delta_pct,
+        isWin: row.is_win,
+        tradeStyle: row.trade_style,
+        isPartialClose: row.is_partial_close,
+        riskPct: row.risk_pct,
+        regime: row.computed_regime || 'Neutral',
+        session,
+        equityAtEntry: row.equity_at_entry ? Number(row.equity_at_entry) : undefined,
+        isRevengeTrade: row.is_revenge_trade,
+        isOverTradeHour: false,
+        isHoldingLoser: row.is_holding_loser,
+        isCuttingWinner: row.is_cutting_winner,
+        entryDealId: row.entry_deal_id,
+        exitDealId: row.exit_deal_id,
+      };
+    });
 
     return {
       data: cycles,

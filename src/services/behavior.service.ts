@@ -10,7 +10,6 @@ export class BehaviorService {
     const cached = Cache.get(cacheKey);
     if (cached) return cached;
 
-    // Fetch all for aggregation (again, in real scenarios use SQL GROUP BY)
     const tradesResult = await tradeService.getTradeCycles({ ...filters, page: 1, pageSize: 5000 });
     const trades = tradesResult.data;
 
@@ -22,20 +21,17 @@ export class BehaviorService {
     let currentLossStreak = 0, maxConsecutiveLosses = 0;
     let currentWinStreak = 0, maxConsecutiveWins = 0;
 
-    const stylesMap = new Map<string, any>();
+    const sessionStats = new Map<string, any>();
+    const regimesStats = new Map<string, any>();
 
     for (const t of trades) {
+      // Behavior Attribution
       if (t.isRevengeTrade) {
         revengeTradeCount++;
         revengeNetPnl += t.netProfit;
         if (t.isWin) revengeWins++;
       }
       
-      if (t.isOverTradeHour) {
-        overTradeHourCount++;
-        overTradeNetPnl += t.netProfit;
-      }
-
       if (t.isHoldingLoser && !t.isWin) {
         holdingLoserCount++;
         holdingLoserTotalLoss += Math.abs(t.netProfit);
@@ -47,6 +43,7 @@ export class BehaviorService {
         cuttingWinnerTotalProfit += t.netProfit;
       }
 
+      // Streaks
       if (t.isWin) {
         currentWinStreak++;
         currentLossStreak = 0;
@@ -57,41 +54,37 @@ export class BehaviorService {
         if (currentLossStreak > maxConsecutiveLosses) maxConsecutiveLosses = currentLossStreak;
       }
 
-      if (!stylesMap.has(t.tradeStyle)) {
-        stylesMap.set(t.tradeStyle, { count: 0, wins: 0, netProfit: 0, duration: 0 });
-      }
-      const s = stylesMap.get(t.tradeStyle);
-      s.count++;
+      // Session Analysis
+      if (!sessionStats.has(t.session)) sessionStats.set(t.session, { session: t.session, netProfit: 0, count: 0 });
+      const s = sessionStats.get(t.session);
       s.netProfit += t.netProfit;
-      s.duration += t.durationSeconds;
-      if (t.isWin) s.wins++;
-    }
+      s.count++;
 
-    const byStyle = Array.from(stylesMap.entries()).map(([style, data]) => ({
-      style,
-      count: data.count,
-      winRate: data.count > 0 ? (data.wins / data.count) * 100 : 0,
-      avgNetProfit: data.count > 0 ? data.netProfit / data.count : 0,
-      avgDuration: data.count > 0 ? data.duration / data.count : 0
-    }));
+      // Regime Analysis
+      if (!regimesStats.has(t.regime)) regimesStats.set(t.regime, { regime: t.regime, netProfit: 0, count: 0 });
+      const r = regimesStats.get(t.regime);
+      r.netProfit += t.netProfit;
+      r.count++;
+    }
 
     const result = {
       totalTrades: trades.length,
-      revengeTradeCount,
+      // The "Why": Behavioral Impact
+      impact: {
+        revengeTradingPnL: revengeNetPnl,
+        holdingLosersPnL: -holdingLoserTotalLoss,
+        cuttingWinnersPnL: cuttingWinnerTotalProfit,
+        netBehavioralImpact: revengeNetPnl - holdingLoserTotalLoss
+      },
+      // The "When": Session & Regime Outcomes
+      sessions: Array.from(sessionStats.values()),
+      regimes: Array.from(regimesStats.values()),
+      
       revengeTradeWinRate: revengeTradeCount > 0 ? (revengeWins / revengeTradeCount) * 100 : 0,
-      revengeTradeNetPnl: revengeNetPnl,
-      overTradeHourCount,
-      overTradeNetPnl,
       holdingLoserCount,
-      holdingLoserTotalLoss,
       avgHoldingLoserDuration: holdingLoserCount > 0 ? holdingLoserDurationSum / holdingLoserCount : 0,
-      cuttingWinnerCount,
-      cuttingWinnerTotalProfit,
-      estimatedOpportunityCost: cuttingWinnerCount * 50, // rough placeholder metric
       maxConsecutiveLosses,
-      maxConsecutiveWins,
-      durationPnlCorrelation: 0.45, // Requires complex stats math, returning mock
-      byStyle
+      maxConsecutiveWins
     };
 
     Cache.set(cacheKey, result, 60);
